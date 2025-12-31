@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8">
+  <title>線上（本機）影片剪輯小工具</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      padding: 20px;
+      background: #f5f5f5;
+    }
+    .container {
+      max-width: 900px;
+      margin: 0 auto;
+      background: #ffffff;
+      padding: 16px;
+      border-radius: 12px;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.08);
+    }
+    h1 {
+      font-size: 20px;
+      margin-top: 0;
+      margin-bottom: 12px;
+    }
+    video {
+      width: 100%;
+      max-height: 450px;
+      background: #000;
+      border-radius: 8px;
+    }
+    .row {
+      margin-top: 12px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      font-size: 14px;
+    }
+    input[type="file"] {
+      font-size: 14px;
+    }
+    input[type="text"] {
+      padding: 4px 6px;
+      border-radius: 4px;
+      border: 1px solid #ccc;
+      min-width: 80px;
+    }
+    button {
+      padding: 6px 12px;
+      border-radius: 6px;
+      border: none;
+      cursor: pointer;
+      font-size: 14px;
+      background: #1976d2;
+      color: white;
+    }
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+    .tip {
+      margin-top: 8px;
+      font-size: 12px;
+      color: #666;
+      line-height: 1.4;
+    }
+    .status {
+      margin-top: 6px;
+      font-size: 13px;
+      color: #333;
+    }
+  
+    .notice{
+      margin: 10px 0 12px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: #fff7e6;
+      color: #5b3a00;
+      font-size: 13px;
+      line-height: 1.5;
+      border: 1px solid rgba(0,0,0,0.06);
+    }
+
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>影片播放 + 剪輯（本機執行）</h1>
+
+    <div class="notice">
+      <strong>提示：</strong>本工具完全在你的瀏覽器與本機執行（不會上傳影片）。建議使用 Chrome / Edge；剪輯輸出格式為 <code>.webm</code>。
+    </div>
+
+
+    <!-- 影片播放器 -->
+    <video id="videoPlayer" controls>
+      您的瀏覽器不支援 video 標籤。
+    </video>
+
+    <!-- 選檔案 -->
+    <div class="row">
+      <label for="fileInput"><strong>選擇影片檔案：</strong></label>
+      <input id="fileInput" type="file" accept="video/*">
+    </div>
+
+    <!-- 剪輯區 -->
+    <div class="row">
+      <strong>剪輯區間（mm:ss）：</strong>
+      <label>
+        起始：
+        <input type="text" id="startTime" placeholder="00:10">
+      </label>
+      <label>
+        結束：
+        <input type="text" id="endTime" placeholder="00:30">
+      </label>
+      <button id="setFromCurrentBtn">使用目前播放時間當起始</button>
+      <button id="trimBtn" disabled>剪輯並下載</button>
+    </div>
+
+    <div class="tip">
+      使用方式：<br>
+      1. 選擇一個 MP4 / 影片檔後即可播放。<br>
+      2. 在「起始 / 結束」欄位輸入時間（格式 mm:ss，例如 01:23）。<br>
+      3. 也可以先播放到你要剪的起點，按「使用目前播放時間當起始」。<br>
+      4. 確認區間後按「剪輯並下載」，會產生一個 <code>.webm</code> 檔供你下載。<br>
+      5. 剪輯是用瀏覽器錄製畫面與聲音，輸出品質會依瀏覽器支援情況而定。
+    </div>
+
+
+  <div class="tip" style="margin-top:14px">
+    隱私說明：影片只會在本機被讀取與處理；本頁不含上傳功能。若你是透過 GitHub Pages 開啟，本頁也不會把影片送到 GitHub。
+  </div>
+
+    <div id="status" class="status"></div>
+  </div>
+
+  <script>
+    const fileInput = document.getElementById('fileInput');
+    const video = document.getElementById('videoPlayer');
+    const startInput = document.getElementById('startTime');
+    const endInput = document.getElementById('endTime');
+    const trimBtn = document.getElementById('trimBtn');
+    const setFromCurrentBtn = document.getElementById('setFromCurrentBtn');
+    const statusEl = document.getElementById('status');
+
+    let mediaRecorder = null;
+    let recordedChunks = [];
+    let isTrimming = false;
+
+    // 讀影片檔
+    fileInput.addEventListener('change', function () {
+      const file = this.files[0];
+      if (!file) return;
+
+      const url = URL.createObjectURL(file);
+      video.src = url;
+      video.play().catch(() => {});
+      trimBtn.disabled = false;
+      setStatus('已載入影片：' + file.name);
+    });
+
+    // 把 mm:ss 文字轉成秒數
+    function parseTime(str) {
+      if (!str) return NaN;
+      const parts = str.split(':');
+      if (parts.length !== 2) return NaN;
+      const m = parseInt(parts[0], 10);
+      const s = parseInt(parts[1], 10);
+      if (isNaN(m) || isNaN(s)) return NaN;
+      return m * 60 + s;
+    }
+
+    // 把秒數轉成 mm:ss
+    function formatTime(sec) {
+      sec = Math.floor(sec);
+      const m = Math.floor(sec / 60);
+      const s = sec % 60;
+      return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+    }
+
+    // 用目前播放位置當起始時間
+    setFromCurrentBtn.addEventListener('click', () => {
+      if (isNaN(video.currentTime)) return;
+      startInput.value = formatTime(video.currentTime);
+      setStatus('已設定起始時間為目前播放時間：' + startInput.value);
+    });
+
+    // 更新狀態文字
+    function setStatus(text) {
+      statusEl.textContent = text || '';
+    }
+
+    // 剪輯按鈕
+    trimBtn.addEventListener('click', async () => {
+      if (!video.src) {
+        setStatus('請先選擇影片檔案。');
+        return;
+      }
+
+      const duration = video.duration;
+      if (!duration || isNaN(duration)) {
+        setStatus('影片尚未載入完成，請稍候再試。');
+        return;
+      }
+
+      const startSec = parseTime(startInput.value);
+      const endSec = parseTime(endInput.value);
+
+      if (isNaN(startSec) || isNaN(endSec)) {
+        setStatus('請用 mm:ss 格式輸入起始與結束時間，例如 00:10、01:23。');
+        return;
+      }
+      if (startSec < 0 || endSec <= startSec) {
+        setStatus('結束時間必須大於起始時間。');
+        return;
+      }
+      if (startSec >= duration || endSec > duration) {
+        setStatus('時間區間超出影片長度（影片長度約為 ' + formatTime(duration) + '）。');
+        return;
+      }
+
+      if (!video.captureStream) {
+        setStatus('此瀏覽器不支援 captureStream，無法剪輯。建議使用 Chrome 或新版 Edge。');
+        return;
+      }
+
+      if (isTrimming) return;
+      isTrimming = true;
+      trimBtn.disabled = true;
+      setStatus('準備剪輯中…');
+
+      try {
+        // 先停住影片，跳到起始點
+        video.pause();
+        // 等待 seek 完成
+        await seekTo(startSec);
+
+        // 建立串流並開始錄製
+        const stream = video.captureStream();
+        recordedChunks = [];
+
+        const options = { mimeType: 'video/webm;codecs=vp9,opus' };
+        let mimeType = options.mimeType;
+        if (!MediaRecorder.isTypeSupported(mimeType)) {
+          // 退而求其次
+          mimeType = 'video/webm';
+        }
+
+        mediaRecorder = new MediaRecorder(stream, { mimeType });
+
+        mediaRecorder.ondataavailable = (e) => {
+          if (e.data && e.data.size > 0) {
+            recordedChunks.push(e.data);
+          }
+        };
+
+        mediaRecorder.onstop = () => {
+          const blob = new Blob(recordedChunks, { type: mimeType });
+          const clipUrl = URL.createObjectURL(blob);
+
+          const a = document.createElement('a');
+          a.href = clipUrl;
+          a.download = 'clip_' + startInput.value.replace(':', '-') +
+                       '_to_' + endInput.value.replace(':', '-') + '.webm';
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+
+          setStatus('剪輯完成，已下載影片片段。');
+          isTrimming = false;
+          trimBtn.disabled = false;
+        };
+
+        // 監看時間，到了結束點就停錄
+        const onTimeUpdate = () => {
+          if (video.currentTime >= endSec) {
+            video.pause();
+            video.removeEventListener('timeupdate', onTimeUpdate);
+            if (mediaRecorder && mediaRecorder.state === 'recording') {
+              mediaRecorder.stop();
+            }
+          }
+        };
+
+        video.addEventListener('timeupdate', onTimeUpdate);
+
+        mediaRecorder.start(100); // 每 100ms 收一次 chunk
+        video.play().then(() => {
+          setStatus('剪輯中，正在播放並錄製片段…');
+        }).catch(() => {
+          setStatus('無法自動播放影片，請手動按播放鍵繼續。');
+        });
+
+      } catch (err) {
+        console.error(err);
+        setStatus('剪輯時發生錯誤：' + err.message);
+        isTrimming = false;
+        trimBtn.disabled = false;
+      }
+    });
+
+    // 封裝成 Promise 的 seek
+    function seekTo(timeSec) {
+      return new Promise((resolve, reject) => {
+        const onSeeked = () => {
+          video.removeEventListener('seeked', onSeeked);
+          resolve();
+        };
+        video.addEventListener('seeked', onSeeked);
+        video.currentTime = timeSec;
+      });
+    }
+  </script>
+</body>
+</html>
